@@ -2,14 +2,14 @@ name: AnimationManager
 version: ${project.version}
 main: com.gmail.bobason01.AnimationManagerPlugin
 api-version: '1.21'
-author: bobason01
-description: Pack + ModelEngine 4 state animation controller
-depend: [ModelEngine]
-softdepend: [MythicMobs]
+author: crston
+description: PixelSkin player-limb animator for Paper
+loadbefore: [MythicMobs]
+softdepend: [LibsDisguises]
 commands:
   am:
-    description: Play pack/MEG animations on self or looked entity
-    usage: /am <play|target|list|attach|state|stop|clear|info|reload>
+    description: Play pack animations on yourself, another player, or a looked entity
+    usage: /am <play|other|target|list|stop|clear|info|reload>
     permission: animationmanager.command
     aliases: [animationmanager, animanager]
 permissions:

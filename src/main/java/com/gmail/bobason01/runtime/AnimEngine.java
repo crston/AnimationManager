@@ -1,0 +1,367 @@
+package com.gmail.bobason01.runtime;
+
+import com.gmail.bobason01.AnimationManagerPlugin;
+import com.gmail.bobason01.pack.BakedClip;
+import com.gmail.bobason01.pack.ModelPack;
+import com.gmail.bobason01.pack.PackService;
+import com.gmail.bobason01.skin.SkinCache;
+import com.gmail.bobason01.util.AnimRef;
+import org.bukkit.Bukkit;
+import org.bukkit.entity.Entity;
+import org.bukkit.entity.LivingEntity;
+import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
+import org.bukkit.event.HandlerList;
+import org.bukkit.event.Listener;
+import org.bukkit.event.entity.EntityDeathEvent;
+import org.bukkit.event.entity.EntityRemoveEvent;
+import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
+import org.bukkit.event.player.PlayerChangedWorldEvent;
+import org.bukkit.event.player.PlayerInteractAtEntityEvent;
+import org.bukkit.event.player.PlayerInteractEntityEvent;
+import org.bukkit.event.player.PlayerJoinEvent;
+import org.bukkit.event.player.PlayerQuitEvent;
+import org.bukkit.scheduler.BukkitTask;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.Arrays;
+import java.util.HashMap;
+import java.util.Locale;
+import java.util.UUID;
+
+public final class AnimEngine implements Listener {
+
+    private final AnimationManagerPlugin plugin;
+    private final PackService packs;
+    private final SkinCache skins;
+    private final HashMap<UUID, AnimSession> byId = new HashMap<>();
+    private AnimSession[] sessions = new AnimSession[8];
+    private int sessionCount;
+    private Repeat[] repeats = new Repeat[4];
+    private int repeatCount;
+    private BukkitTask ticker;
+    private double viewDistSq = 48 * 48;
+    private double defaultSpeed = 1.0D;
+    private boolean hideBase = true;
+    private final HashMap<String, String> aliases = new HashMap<>();
+
+    public AnimEngine(AnimationManagerPlugin plugin, PackService packs, SkinCache skins) {
+        this.plugin = plugin;
+        this.packs = packs;
+        this.skins = skins;
+    }
+
+    public void start() {
+        reloadFromConfig();
+        Bukkit.getPluginManager().registerEvents(this, plugin);
+        ticker = Bukkit.getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+    }
+
+    public void reloadFromConfig() {
+        var cfg = plugin.getConfig();
+        this.defaultSpeed = cfg.getDouble("defaults.speed", 1.0D);
+        this.hideBase = cfg.getBoolean("defaults.hide-base", true);
+        double dist = Math.max(8.0D, cfg.getDouble("performance.view-distance", 48.0D));
+        this.viewDistSq = dist * dist;
+        aliases.clear();
+        var section = cfg.getConfigurationSection("aliases");
+        if (section != null) {
+            for (String key : section.getKeys(false)) {
+                String value = section.getString(key);
+                if (value != null && !value.isBlank()) {
+                    aliases.put(key.toLowerCase(Locale.ROOT), value.intern());
+                }
+            }
+        }
+    }
+
+    public double defaultSpeed() {
+        return defaultSpeed;
+    }
+
+    public boolean hideBase() {
+        return hideBase;
+    }
+
+    public void shutdown() {
+        HandlerList.unregisterAll(this);
+        if (ticker != null) {
+            ticker.cancel();
+            ticker = null;
+        }
+        repeatCount = 0;
+        Arrays.fill(repeats, null);
+        for (int i = 0; i < sessionCount; i++) {
+            sessions[i].destroy();
+            sessions[i] = null;
+        }
+        sessionCount = 0;
+        byId.clear();
+    }
+
+    public boolean play(@NotNull Entity entity, @NotNull AnimRef ref) {
+        return play(entity, ref, defaultSpeed, hideBase);
+    }
+
+    public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide) {
+        return play(entity, ref, speed, hide, 0);
+    }
+
+    public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide, int periodTicks) {
+        String anim = aliases.getOrDefault(ref.animation(), ref.animation());
+        String modelId = packs.resolveModelForAnimation(ref.model(), anim);
+        if (modelId == null) {
+            plugin.getLogger().warning("Play failed: no model for '" + ref.display() + "'");
+            return false;
+        }
+        ModelPack pack = packs.getModel(modelId);
+        if (pack == null) {
+            plugin.getLogger().warning("Play failed: model '" + modelId + "' not loaded");
+            return false;
+        }
+        BakedClip clip = pack.clip(anim);
+        if (clip == null) {
+            plugin.getLogger().warning("Play failed: animation '" + anim + "' not in model '" + modelId + "'. Have: " + pack.clipNames());
+            return false;
+        }
+        if (clip.boneCount <= 0) {
+            plugin.getLogger().warning("Play failed: '" + modelId + "' has no bones in the outliner");
+            return false;
+        }
+        stopSession(entity.getUniqueId());
+        skins.resolve(
+                entity,
+                skin -> startSession(entity, pack.id, clip, speed, hide, skin),
+                skin -> {
+                    AnimSession session = byId.get(entity.getUniqueId());
+                    if (session != null) {
+                        session.refreshSkin(skin, skins.fallback());
+                    }
+                }
+        );
+        if (periodTicks > 0) {
+            startRepeat(entity, ref, speed, hide, periodTicks);
+        }
+        return true;
+    }
+
+    private void startSession(
+            Entity entity,
+            String modelId,
+            BakedClip clip,
+            double speed,
+            boolean hide,
+            SkinCache.SkinSet skin
+    ) {
+        if (!aliveForAnim(entity)) {
+            plugin.getLogger().warning("Play failed: entity not usable (" + entity.getType() + " " + entity.getName() + ")");
+            return;
+        }
+        stopSession(entity.getUniqueId());
+        HideController hidden = HideController.apply(entity, hide);
+        AnimSession session = new AnimSession(entity, modelId, clip.name, clip, speed, hidden);
+        int spawned = session.spawn(skin, skins.fallback());
+        if (spawned <= 0) {
+            session.destroy();
+            plugin.getLogger().warning("Play failed: spawned 0 displays for " + modelId + "." + clip.name);
+            return;
+        }
+        addSession(session);
+    }
+
+    public boolean stop(@NotNull Entity entity) {
+        cancelRepeat(entity.getUniqueId());
+        return stopSession(entity.getUniqueId());
+    }
+
+    private boolean stopSession(UUID id) {
+        AnimSession session = byId.remove(id);
+        if (session == null) {
+            return false;
+        }
+        for (int i = 0; i < sessionCount; i++) {
+            if (sessions[i] == session) {
+                sessions[i] = sessions[--sessionCount];
+                sessions[sessionCount] = null;
+                break;
+            }
+        }
+        session.destroy();
+        return true;
+    }
+
+    private void addSession(AnimSession session) {
+        if (sessionCount == sessions.length) {
+            sessions = Arrays.copyOf(sessions, sessions.length << 1);
+        }
+        sessions[sessionCount++] = session;
+        byId.put(session.entity.getUniqueId(), session);
+    }
+
+    private void startRepeat(Entity entity, AnimRef ref, double speed, boolean hide, int periodTicks) {
+        UUID id = entity.getUniqueId();
+        cancelRepeat(id);
+        if (repeatCount == repeats.length) {
+            repeats = Arrays.copyOf(repeats, repeats.length << 1);
+        }
+        repeats[repeatCount++] = new Repeat(id, ref, speed, hide, Math.max(1, periodTicks));
+    }
+
+    private void cancelRepeat(UUID id) {
+        for (int i = 0; i < repeatCount; i++) {
+            if (repeats[i].id.equals(id)) {
+                repeats[i] = repeats[--repeatCount];
+                repeats[repeatCount] = null;
+                return;
+            }
+        }
+    }
+
+    public boolean isPlaying(@NotNull Entity entity) {
+        return byId.containsKey(entity.getUniqueId());
+    }
+
+    public @Nullable String playingModel(@NotNull Entity entity) {
+        AnimSession session = byId.get(entity.getUniqueId());
+        return session == null ? null : session.modelId;
+    }
+
+    public @Nullable String playingClip(@NotNull Entity entity) {
+        AnimSession session = byId.get(entity.getUniqueId());
+        return session == null ? null : session.clipName;
+    }
+
+    public int playingTicks(@NotNull Entity entity) {
+        AnimSession session = byId.get(entity.getUniqueId());
+        return session == null ? 0 : session.clip.ticks;
+    }
+
+    public int playingBones(@NotNull Entity entity) {
+        AnimSession session = byId.get(entity.getUniqueId());
+        return session == null ? 0 : session.spawned;
+    }
+
+    private void tick() {
+        for (int i = 0; i < sessionCount; ) {
+            AnimSession session = sessions[i];
+            if (session.tick()) {
+                i++;
+                continue;
+            }
+            byId.remove(session.entity.getUniqueId());
+            session.destroy();
+            sessions[i] = sessions[--sessionCount];
+            sessions[sessionCount] = null;
+        }
+        for (int i = 0; i < repeatCount; ) {
+            Repeat repeat = repeats[i];
+            if (--repeat.cooldown > 0) {
+                i++;
+                continue;
+            }
+            repeat.cooldown = repeat.period;
+            Entity current = Bukkit.getEntity(repeat.id);
+            if (current == null || !aliveForAnim(current)) {
+                repeats[i] = repeats[--repeatCount];
+                repeats[repeatCount] = null;
+                continue;
+            }
+            play(current, repeat.ref, repeat.speed, repeat.hide, 0);
+            i++;
+        }
+    }
+
+    private static boolean isLimb(Entity entity) {
+        return entity.getScoreboardTags().contains(BoneDisplay.TAG);
+    }
+
+    private static boolean aliveForAnim(Entity entity) {
+        if (!entity.isValid()) {
+            return false;
+        }
+        if (entity instanceof Player) {
+            return true;
+        }
+        return !(entity instanceof LivingEntity living) || !living.isDead();
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onArmorStand(PlayerArmorStandManipulateEvent event) {
+        if (isLimb(event.getRightClicked())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onInteract(PlayerInteractEntityEvent event) {
+        if (isLimb(event.getRightClicked())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST)
+    public void onInteractAt(PlayerInteractAtEntityEvent event) {
+        if (isLimb(event.getRightClicked())) {
+            event.setCancelled(true);
+        }
+    }
+
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        Player joiner = event.getPlayer();
+        for (int i = 0; i < sessionCount; i++) {
+            HideController hide = sessions[i].hide;
+            if (hide != null) {
+                hide.hideFrom(joiner);
+            }
+        }
+    }
+
+    @EventHandler
+    public void onQuit(PlayerQuitEvent event) {
+        stop(event.getPlayer());
+    }
+
+    @EventHandler
+    public void onDeath(EntityDeathEvent event) {
+        if (isLimb(event.getEntity())) {
+            event.getDrops().clear();
+            event.setDroppedExp(0);
+            return;
+        }
+        stop(event.getEntity());
+    }
+
+    @EventHandler
+    public void onRemove(EntityRemoveEvent event) {
+        UUID id = event.getEntity().getUniqueId();
+        if (byId.containsKey(id)) {
+            stop(event.getEntity());
+        }
+    }
+
+    @EventHandler
+    public void onWorld(PlayerChangedWorldEvent event) {
+        stop(event.getPlayer());
+    }
+
+    private static final class Repeat {
+        final UUID id;
+        final AnimRef ref;
+        final double speed;
+        final boolean hide;
+        final int period;
+        int cooldown;
+
+        Repeat(UUID id, AnimRef ref, double speed, boolean hide, int period) {
+            this.id = id;
+            this.ref = ref;
+            this.speed = speed;
+            this.hide = hide;
+            this.period = period;
+            this.cooldown = period;
+        }
+    }
+}

@@ -1,11 +1,9 @@
 package com.gmail.bobason01.command;
 
 import com.gmail.bobason01.AnimationManagerPlugin;
-import com.gmail.bobason01.meg.ModelEngineService;
-import com.gmail.bobason01.meg.StateRequest;
 import com.gmail.bobason01.pack.PackService;
-import com.ticxo.modelengine.api.model.ActiveModel;
-import com.ticxo.modelengine.api.model.ModeledEntity;
+import com.gmail.bobason01.runtime.AnimEngine;
+import com.gmail.bobason01.util.AnimRef;
 import org.bukkit.Bukkit;
 import org.bukkit.command.Command;
 import org.bukkit.command.CommandExecutor;
@@ -30,7 +28,7 @@ import java.util.UUID;
 public final class AmCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> ROOT = List.of(
-            "play", "target", "list", "attach", "state", "stop", "clear", "info", "reload"
+            "play", "other", "target", "list", "stop", "clear", "info", "reload"
     );
 
     private final AnimationManagerPlugin plugin;
@@ -42,14 +40,12 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
         if (args.length == 0) {
-            sender.sendMessage("§e/am <play|target|list|attach|state|stop|clear|info|reload>");
+            sender.sendMessage("§e/am <play|other|target|list|stop|clear|info|reload>");
             return true;
         }
-
         String sub = args[0].toLowerCase(Locale.ROOT);
-        ModelEngineService service = plugin.getModelEngineService();
         PackService pack = plugin.getPackService();
-
+        AnimEngine engine = plugin.getAnimEngine();
         return switch (sub) {
             case "reload" -> {
                 if (!sender.hasPermission("animationmanager.admin")) {
@@ -57,34 +53,59 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     yield true;
                 }
                 plugin.reloadPlugin();
-                sender.sendMessage("§aReloaded. Pack models: §f" + pack.listModelIds().size()
-                        + " §7(" + pack.getPackDir() + ")");
+                sender.sendMessage("§aReloaded. Pack models: §f" + pack.listModelIds().size());
                 yield true;
             }
             case "list" -> {
-                Map<String, Set<String>> models = pack.getPackModels();
+                Map<String, Set<String>> models = pack.snapshot();
                 if (models.isEmpty()) {
-                    sender.sendMessage("§cPack empty or not imported. Put .bbmodel in:");
+                    sender.sendMessage("§cPack empty. Put .bbmodel in:");
                     sender.sendMessage("§7" + pack.getPackDir());
-                    sender.sendMessage("§7Then /am reload (ModelEngine must import blueprints).");
                     yield true;
                 }
                 sender.sendMessage("§6Pack models (§f" + models.size() + "§6):");
-                models.forEach((id, anims) -> {
-                    sender.sendMessage(" §e" + id + " §8→ §f" + (anims.isEmpty() ? "(no anims / not in MEG yet)" : String.join(", ", anims)));
-                });
+                models.forEach((id, anims) -> sender.sendMessage(" §e" + id + " §8→ §f" + String.join(", ", anims)));
                 yield true;
             }
             case "play" -> {
-                if (!(sender instanceof Player player)) {
-                    sender.sendMessage("§cPlayers only.");
-                    yield true;
-                }
                 if (args.length < 2) {
-                    sender.sendMessage("§e/am play <animation> [modelId]");
+                    sender.sendMessage("§e/am play [player] <model.anim|anim>");
                     yield true;
                 }
-                yield playOn(sender, player, args[1], args.length >= 3 ? args[2] : null, true);
+                Entity target;
+                AnimRef ref;
+                if (args.length >= 3) {
+                    Entity named = resolveEntity(sender, args[1]);
+                    if (named != null) {
+                        target = named;
+                        ref = AnimRef.parse(args[2]);
+                    } else if (sender instanceof Player player) {
+                        target = player;
+                        ref = AnimRef.parse(args[1]);
+                    } else {
+                        sender.sendMessage("§cPlayer not found: " + args[1]);
+                        yield true;
+                    }
+                } else if (sender instanceof Player player) {
+                    target = player;
+                    ref = AnimRef.parse(args[1]);
+                } else {
+                    sender.sendMessage("§cConsole: /am play <player> <model.anim>");
+                    yield true;
+                }
+                yield play(target, ref);
+            }
+            case "other" -> {
+                if (args.length < 3) {
+                    sender.sendMessage("§e/am other <player> <model.anim|anim>");
+                    yield true;
+                }
+                Entity target = resolveEntity(sender, args[1]);
+                if (target == null) {
+                    sender.sendMessage("§cPlayer not found.");
+                    yield true;
+                }
+                yield play(target, AnimRef.parse(args[2]));
             }
             case "target" -> {
                 if (!(sender instanceof Player player)) {
@@ -92,7 +113,7 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     yield true;
                 }
                 if (args.length < 2) {
-                    sender.sendMessage("§e/am target <animation> [modelId]");
+                    sender.sendMessage("§e/am target <model.anim|anim>");
                     yield true;
                 }
                 Entity looked = lookEntity(player, pack.getLookRange());
@@ -100,133 +121,43 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§cNo entity in front (range " + pack.getLookRange() + ").");
                     yield true;
                 }
-                yield playOn(sender, looked, args[1], args.length >= 3 ? args[2] : null, false);
+                yield play(looked, AnimRef.parse(args[1]));
             }
-            case "attach" -> {
-                if (args.length < 3) {
-                    sender.sendMessage("§e/am attach <player|uuid|@s> <modelId> [hideBase=true]");
-                    yield true;
-                }
-                Entity target = resolveEntity(sender, args[1]);
+            case "stop", "clear" -> {
+                Entity target = args.length >= 2 ? resolveEntity(sender, args[1]) : (sender instanceof Entity e ? e : null);
                 if (target == null) {
                     sender.sendMessage("§cEntity not found.");
                     yield true;
                 }
-                boolean hide = args.length < 4 || Boolean.parseBoolean(args[3]);
-                boolean ok = service.attachModel(target, args[2], hide);
-                sender.sendMessage(ok ? "§aAttached model §f" + args[2] : "§cAttach failed (not in ModelEngine registry).");
-                yield true;
-            }
-            case "state" -> {
-                if (args.length < 3) {
-                    sender.sendMessage("§e/am state <player|uuid|@s> <state> [modelId]");
-                    yield true;
-                }
-                Entity target = resolveEntity(sender, args[1]);
-                if (target == null) {
-                    sender.sendMessage("§cEntity not found.");
-                    yield true;
-                }
-                String modelId = args.length >= 4 ? args[3] : null;
-                boolean ok = service.playState(target, StateRequest.of(modelId, args[2]));
-                sender.sendMessage(ok ? "§aPlaying state §f" + args[2] : "§cFailed (no MEG model / unknown state).");
-                yield true;
-            }
-            case "stop" -> {
-                if (args.length < 3) {
-                    sender.sendMessage("§e/am stop <player|uuid|@s> <state> [modelId] [force=false]");
-                    yield true;
-                }
-                Entity target = resolveEntity(sender, args[1]);
-                if (target == null) {
-                    sender.sendMessage("§cEntity not found.");
-                    yield true;
-                }
-                String modelId = args.length >= 4 ? nullIfBlank(args[3]) : null;
-                boolean force = args.length >= 5 && Boolean.parseBoolean(args[4]);
-                boolean ok = service.stopState(target, modelId, args[2], force);
-                sender.sendMessage(ok ? "§aStopped §f" + args[2] : "§cStop failed.");
-                yield true;
-            }
-            case "clear" -> {
-                if (args.length < 2) {
-                    sender.sendMessage("§e/am clear <player|uuid|@s> [modelId]");
-                    yield true;
-                }
-                Entity target = resolveEntity(sender, args[1]);
-                if (target == null) {
-                    sender.sendMessage("§cEntity not found.");
-                    yield true;
-                }
-                String modelId = args.length >= 3 ? args[2] : null;
-                boolean ok = service.clearStates(target, modelId);
-                sender.sendMessage(ok ? "§aCleared." : "§cClear failed.");
+                boolean ok = engine.stop(target);
+                sender.sendMessage(ok ? "§aStopped." : "§7Nothing playing.");
                 yield true;
             }
             case "info" -> {
-                if (args.length < 2) {
-                    sender.sendMessage("§e/am info <player|uuid|@s>");
-                    yield true;
-                }
-                Entity target = resolveEntity(sender, args[1]);
+                Entity target = args.length >= 2 ? resolveEntity(sender, args[1]) : (sender instanceof Entity e ? e : null);
                 if (target == null) {
                     sender.sendMessage("§cEntity not found.");
                     yield true;
                 }
-                ModeledEntity modeled = service.getModeledEntity(target);
-                if (modeled == null) {
-                    sender.sendMessage("§7No ModeledEntity. Pack dir: §f" + pack.getPackDir());
+                if (!engine.isPlaying(target)) {
+                    sender.sendMessage("§7No animation on §f" + describe(target));
                     yield true;
                 }
-                sender.sendMessage("§6Models on §f" + describe(target) + "§6:");
-                for (Map.Entry<String, ActiveModel> e : modeled.getModels().entrySet()) {
-                    sender.sendMessage(" §8- §f" + e.getKey());
-                }
-                Map<String, String> last = service.snapshotLastStates(target);
-                if (!last.isEmpty()) {
-                    sender.sendMessage("§6Last states:");
-                    last.forEach((m, s) -> sender.sendMessage(" §8- §f" + m + " §7-> §a" + s));
-                }
+                sender.sendMessage("§6Playing §f" + engine.playingModel(target) + "." + engine.playingClip(target)
+                        + " §7on §f" + describe(target)
+                        + " §8(본 " + engine.playingBones(target)
+                        + ", " + String.format("%.1f", engine.playingTicks(target) / 20.0) + "초)");
                 yield true;
             }
             default -> {
-                sender.sendMessage("§e/am <play|target|list|attach|state|stop|clear|info|reload>");
+                sender.sendMessage("§e/am <play|other|target|list|stop|clear|info|reload>");
                 yield true;
             }
         };
     }
 
-    private boolean playOn(
-            CommandSender sender,
-            Entity target,
-            String animationArg,
-            @Nullable String modelArg,
-            boolean hideBaseForPlayer
-    ) {
-        PackService pack = plugin.getPackService();
-        ModelEngineService service = plugin.getModelEngineService();
-
-        String modelId = pack.resolveModelForAnimation(modelArg, animationArg);
-        if (modelId == null) {
-            sender.sendMessage("§cCannot resolve model for animation §f" + animationArg);
-            sender.sendMessage("§7Put .bbmodel in §f" + pack.getPackDir() + " §7then §e/am reload");
-            sender.sendMessage("§7Or pass model id: §e/am play " + animationArg + " <modelId>");
-            return true;
-        }
-
-        String animation = pack.resolveAnimationName(modelId, animationArg);
-        if (animation == null) {
-            animation = animationArg;
-        }
-
-        boolean hideBase = hideBaseForPlayer && target instanceof Player;
-        boolean ok = service.playOrAttach(target, modelId, animation, pack.isAutoAttach(), hideBase);
-        if (ok) {
-            sender.sendMessage("§aPlay §f" + animation + " §7on §f" + describe(target) + " §8(model §f" + modelId + "§8)");
-        } else {
-            sender.sendMessage("§cPlay failed. ModelEngine blueprint §f" + modelId
-                    + " §cmust exist. Check §e/am list §cand ModelEngine import.");
-        }
+    private boolean play(Entity target, AnimRef ref) {
+        plugin.getAnimEngine().play(target, ref);
         return true;
     }
 
@@ -239,9 +170,20 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (sub.equals("play") || sub.equals("target")) {
-                return StringUtil.copyPartialMatches(args[1], pack.listAnimations(null), new ArrayList<>());
+                List<String> hints = new ArrayList<>(pack.listAnimations(null));
+                for (String id : pack.listModelIds()) {
+                    for (String anim : pack.listAnimations(id)) {
+                        hints.add(id + "." + anim);
+                    }
+                }
+                if (sub.equals("play")) {
+                    for (Player player : Bukkit.getOnlinePlayers()) {
+                        hints.add(player.getName());
+                    }
+                }
+                return StringUtil.copyPartialMatches(args[1], hints, new ArrayList<>());
             }
-            if (!sub.equals("reload") && !sub.equals("list")) {
+            if (sub.equals("other") || sub.equals("stop") || sub.equals("clear") || sub.equals("info")) {
                 List<String> names = new ArrayList<>();
                 names.add("@s");
                 for (Player player : Bukkit.getOnlinePlayers()) {
@@ -252,11 +194,15 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
         }
         if (args.length == 3) {
             String sub = args[0].toLowerCase(Locale.ROOT);
-            if (sub.equals("play") || sub.equals("target") || sub.equals("attach")) {
-                return StringUtil.copyPartialMatches(args[2], pack.listModelIds(), new ArrayList<>());
-            }
-            if (sub.equals("state") || sub.equals("stop")) {
-                return StringUtil.copyPartialMatches(args[2], pack.listAnimations(null), new ArrayList<>());
+            if (sub.equals("play") || sub.equals("other")) {
+                List<String> hints = new ArrayList<>();
+                for (String id : pack.listModelIds()) {
+                    for (String anim : pack.listAnimations(id)) {
+                        hints.add(id + "." + anim);
+                    }
+                }
+                hints.addAll(pack.listAnimations(null));
+                return StringUtil.copyPartialMatches(args[2], hints, new ArrayList<>());
             }
         }
         return Collections.emptyList();
@@ -267,17 +213,18 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                 player.getEyeLocation(),
                 player.getEyeLocation().getDirection(),
                 range,
-                0.35D,
-                entity -> entity != player && entity instanceof LivingEntity
+                1.0D,
+                entity -> entity != player
+                        && entity instanceof LivingEntity
+                        && !entity.getScoreboardTags().contains("am_limb")
+                        && !entity.getScoreboardTags().contains("am_name")
         );
         return hit == null ? null : hit.getHitEntity();
     }
 
-    private static @Nullable String nullIfBlank(@Nullable String value) {
-        if (value == null || value.isBlank() || value.equalsIgnoreCase("all") || value.equals("-")) {
-            return null;
-        }
-        return value;
+    private static String describe(Entity entity) {
+        String name = entity instanceof Player player ? player.getName() : entity.getName();
+        return name + " §8(" + entity.getType() + ")";
     }
 
     private static @Nullable Entity resolveEntity(CommandSender sender, String token) {
@@ -289,27 +236,9 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
             return player;
         }
         try {
-            UUID uuid = UUID.fromString(token);
-            Entity entity = Bukkit.getEntity(uuid);
-            if (entity != null) {
-                return entity;
-            }
+            return Bukkit.getEntity(UUID.fromString(token));
         } catch (IllegalArgumentException ignored) {
+            return null;
         }
-        if (sender instanceof Player playerSender) {
-            for (Entity nearby : playerSender.getNearbyEntities(8, 8, 8)) {
-                if (nearby instanceof LivingEntity living && living.getUniqueId().toString().startsWith(token)) {
-                    return living;
-                }
-            }
-        }
-        return null;
-    }
-
-    private static String describe(Entity entity) {
-        if (entity instanceof Player player) {
-            return player.getName();
-        }
-        return entity.getType().name() + " (" + entity.getUniqueId() + ")";
     }
 }

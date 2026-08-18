@@ -1,26 +1,26 @@
-# AnimationManager — ModelEngine 4 state / pack controller
-# Default lerp times are in seconds (MEG playAnimation API).
+# AnimationManager — player-limb animator
+# Merge plugins/AnimationManager/item-model-pack.zip into the server resource pack.
 
 defaults:
-  lerp-in: 0.1
-  lerp-out: 0.1
   speed: 1.0
-  force: true
+  hide-base: true
 
-performance:
-  dedupe-same-state: true
-  cache-ttl-ms: 30000
-
-# Pack = plugins/AnimationManager/pack/**/*.bbmodel
-# These are synced into ModelEngine blueprints, then importModels() is called.
-# AnimationManager cannot render bbmodel alone — ModelEngine must import them.
 pack:
   folder: pack
-  sync-to-modelengine: true
-  modelengine-subfolder: animationmanager
-  # Optional default model id for /am play when model arg omitted
   default-player-model: ""
-  auto-attach-on-play: true
   look-range: 8.0
+
+pixel-skin:
+  enabled: true
+  generate-pack: true
+  namespace: animationmanager
+  pack-format: 46
+  flip-front: false
+
+performance:
+  view-distance: 48
+  skin-cache-size: 256
+  bake-fps: 20
+  skin-download-timeout-ms: 4000
 
 aliases: {}

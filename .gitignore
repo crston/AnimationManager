@@ -13,3 +13,6 @@ build/
 *.log
 .DS_Store
 Thumbs.db
+plugins/
+item-model-pack/
+item-model-pack.zip

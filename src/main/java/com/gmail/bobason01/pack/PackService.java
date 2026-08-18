@@ -1,10 +1,6 @@
 package com.gmail.bobason01.pack;
 
 import com.gmail.bobason01.AnimationManagerPlugin;
-import com.ticxo.modelengine.api.ModelEngineAPI;
-import com.ticxo.modelengine.api.generator.blueprint.ModelBlueprint;
-import org.bukkit.Bukkit;
-import org.bukkit.plugin.Plugin;
 import org.jetbrains.annotations.NotNull;
 import org.jetbrains.annotations.Nullable;
 
@@ -13,7 +9,6 @@ import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -23,26 +18,17 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.stream.Collectors;
 
-/**
- * Loads AnimationManager pack folder bbmodel files into ModelEngine
- * by syncing into MEG blueprints and calling importModels().
- *
- * ModelEngine cannot play a raw pack file by itself; the blueprint must be imported.
- */
 public final class PackService {
 
     private final AnimationManagerPlugin plugin;
     private Path packDir;
-    private String megSubfolder = "animationmanager";
-    private boolean syncEnabled = true;
     private @Nullable String defaultPlayerModel;
-    private boolean autoAttach = true;
     private double lookRange = 8.0D;
+    private int bakeFps = 20;
 
-    /** modelId -> animation names discovered after import */
-    private final Map<String, Set<String>> packModels = new LinkedHashMap<>();
+    private final Map<String, ModelPack> models = new LinkedHashMap<>();
+    private final Map<String, String> lowerIds = new LinkedHashMap<>();
 
     public PackService(AnimationManagerPlugin plugin) {
         this.plugin = plugin;
@@ -50,45 +36,36 @@ public final class PackService {
 
     public void reload() {
         var cfg = plugin.getConfig();
-        String folderName = cfg.getString("pack.folder", "pack");
-        this.packDir = plugin.getDataFolder().toPath().resolve(folderName);
-        this.megSubfolder = cfg.getString("pack.modelengine-subfolder", "animationmanager");
-        this.syncEnabled = cfg.getBoolean("pack.sync-to-modelengine", true);
+        this.packDir = plugin.getDataFolder().toPath().resolve(cfg.getString("pack.folder", "pack"));
         this.defaultPlayerModel = blankToNull(cfg.getString("pack.default-player-model", ""));
-        this.autoAttach = cfg.getBoolean("pack.auto-attach-on-play", true);
         this.lookRange = Math.max(1.0D, cfg.getDouble("pack.look-range", 8.0D));
-
+        this.bakeFps = Math.max(10, cfg.getInt("performance.bake-fps", 20));
         try {
             Files.createDirectories(packDir);
         } catch (IOException e) {
             plugin.getLogger().severe("Failed to create pack folder: " + e.getMessage());
         }
+        writeReadme();
+        models.clear();
+        lowerIds.clear();
 
-        writeReadmeIfMissing();
-        packModels.clear();
-
-        List<Path> bbmodels = listBbmodels();
-        if (bbmodels.isEmpty()) {
-            plugin.getLogger().warning("No .bbmodel files in " + packDir + " — put Blockbench models there.");
+        List<Path> files = listBbmodels();
+        if (files.isEmpty()) {
+            plugin.getLogger().warning("No .bbmodel files in " + packDir);
             return;
         }
-
-        plugin.getLogger().info("Found " + bbmodels.size() + " pack model(s) in " + packDir);
-
-        if (syncEnabled) {
-            int copied = syncToModelEngine(bbmodels);
-            plugin.getLogger().info("Synced " + copied + " model(s) into ModelEngine/" + megSubfolder);
+        for (Path file : files) {
+            String id = stripExtension(file.getFileName().toString()).intern();
             try {
-                ModelEngineAPI.getAPI().getModelGenerator().importModels(false);
-                plugin.getLogger().info("Triggered ModelEngine importModels().");
-            } catch (Throwable t) {
-                plugin.getLogger().severe("ModelEngine importModels failed: " + t.getMessage());
-                plugin.getLogger().severe("Run MEG reload manually after placing blueprints.");
+                ModelPack pack = BbmodelLoader.load(id, file, bakeFps);
+                models.put(id, pack);
+                lowerIds.put(id.toLowerCase(Locale.ROOT), id);
+                plugin.getLogger().info("Loaded model '" + id + "' " + pack.boneTree() + " clips: " + pack.clipNames());
+            } catch (Exception e) {
+                plugin.getLogger().warning("Failed loading " + file.getFileName() + ": " + e.getMessage());
             }
         }
-
-        indexImported(bbmodels);
-        plugin.getLogger().info("Indexed " + packModels.size() + " pack model id(s) with animations.");
+        plugin.getLogger().info("Indexed " + models.size() + " pack model(s).");
     }
 
     public @NotNull Path getPackDir() {
@@ -99,162 +76,72 @@ public final class PackService {
         return lookRange;
     }
 
-    public boolean isAutoAttach() {
-        return autoAttach;
-    }
-
     public @Nullable String getDefaultPlayerModel() {
         return defaultPlayerModel;
     }
 
-    public @NotNull Map<String, Set<String>> getPackModels() {
-        return Collections.unmodifiableMap(packModels);
+    public @Nullable ModelPack getModel(@Nullable String id) {
+        if (id == null || id.isBlank()) {
+            return null;
+        }
+        ModelPack pack = models.get(id);
+        if (pack != null) {
+            return pack;
+        }
+        String mapped = lowerIds.get(id.toLowerCase(Locale.ROOT));
+        return mapped == null ? null : models.get(mapped);
     }
 
     public @NotNull List<String> listModelIds() {
-        return new ArrayList<>(packModels.keySet());
+        return new ArrayList<>(models.keySet());
     }
 
     public @NotNull List<String> listAnimations(@Nullable String modelId) {
         if (modelId == null || modelId.isBlank()) {
             Set<String> all = new LinkedHashSet<>();
-            for (Set<String> anims : packModels.values()) {
-                all.addAll(anims);
+            for (ModelPack pack : models.values()) {
+                all.addAll(pack.clipNames());
             }
             return new ArrayList<>(all);
         }
-        Set<String> anims = packModels.get(modelId);
-        if (anims == null) {
-            // fallback: maybe MEG blueprint exists but wasn't indexed as pack
-            ModelBlueprint bp = ModelEngineAPI.getBlueprint(modelId);
-            if (bp != null && bp.getAnimations() != null) {
-                return new ArrayList<>(bp.getAnimations().keySet());
-            }
-            return List.of();
-        }
-        return new ArrayList<>(anims);
+        ModelPack pack = getModel(modelId);
+        return pack == null ? List.of() : new ArrayList<>(pack.clipNames());
     }
 
-    public boolean hasModel(@NotNull String modelId) {
-        return packModels.containsKey(modelId) || ModelEngineAPI.getBlueprint(modelId) != null;
+    public @NotNull Map<String, Set<String>> snapshot() {
+        Map<String, Set<String>> map = new LinkedHashMap<>();
+        for (ModelPack pack : models.values()) {
+            map.put(pack.id, Set.copyOf(pack.clipNames()));
+        }
+        return Collections.unmodifiableMap(map);
     }
 
-    public boolean hasAnimation(@NotNull String modelId, @NotNull String animation) {
-        Set<String> anims = packModels.get(modelId);
-        if (anims != null && containsIgnoreCase(anims, animation)) {
-            return true;
+    public @Nullable String resolveModelForAnimation(@Nullable String preferred, @NotNull String animation) {
+        if (preferred != null && !preferred.isBlank()) {
+            ModelPack pack = getModel(preferred);
+            return pack == null ? preferred : pack.id;
         }
-        ModelBlueprint bp = ModelEngineAPI.getBlueprint(modelId);
-        if (bp == null || bp.getAnimations() == null) {
-            return false;
+        if (defaultPlayerModel != null) {
+            ModelPack def = getModel(defaultPlayerModel);
+            if (def != null && def.hasClip(animation)) {
+                return def.id;
+            }
         }
-        return bp.getAnimations().containsKey(animation) || containsIgnoreCase(bp.getAnimations().keySet(), animation);
+        for (ModelPack pack : models.values()) {
+            if (pack.hasClip(animation)) {
+                return pack.id;
+            }
+        }
+        return models.isEmpty() ? null : models.keySet().iterator().next();
     }
 
-    /**
-     * Resolve animation name case-insensitively against a model blueprint.
-     */
-    public @Nullable String resolveAnimationName(@NotNull String modelId, @NotNull String animation) {
-        ModelBlueprint bp = ModelEngineAPI.getBlueprint(modelId);
-        if (bp != null && bp.getAnimations() != null) {
-            if (bp.getAnimations().containsKey(animation)) {
-                return animation;
-            }
-            for (String key : bp.getAnimations().keySet()) {
-                if (key.equalsIgnoreCase(animation)) {
-                    return key;
-                }
-            }
+    public @Nullable BakedClip resolveClip(@Nullable String modelId, @NotNull String animation) {
+        String resolved = resolveModelForAnimation(modelId, animation);
+        if (resolved == null) {
+            return null;
         }
-        Set<String> anims = packModels.get(modelId);
-        if (anims != null) {
-            for (String key : anims) {
-                if (key.equalsIgnoreCase(animation)) {
-                    return key;
-                }
-            }
-        }
-        return null;
-    }
-
-    /**
-     * Pick a model id that contains the animation. Prefer explicit modelId, then default player model, then first match.
-     */
-    public @Nullable String resolveModelForAnimation(@Nullable String preferredModel, @NotNull String animation) {
-        if (preferredModel != null && !preferredModel.isBlank()) {
-            return preferredModel;
-        }
-        if (defaultPlayerModel != null && hasAnimation(defaultPlayerModel, animation)) {
-            return defaultPlayerModel;
-        }
-        for (Map.Entry<String, Set<String>> e : packModels.entrySet()) {
-            if (containsIgnoreCase(e.getValue(), animation)) {
-                return e.getKey();
-            }
-        }
-        // last resort: scan all MEG blueprints (expensive, rare)
-        for (String id : ModelEngineAPI.getAPI().getModelRegistry().getOrderedId()) {
-            ModelBlueprint bp = ModelEngineAPI.getBlueprint(id);
-            if (bp != null && bp.getAnimations() != null && containsIgnoreCase(bp.getAnimations().keySet(), animation)) {
-                return id;
-            }
-        }
-        return null;
-    }
-
-    private void indexImported(List<Path> bbmodels) {
-        for (Path file : bbmodels) {
-            String modelId = modelIdFromPackFile(file);
-            ModelBlueprint bp = ModelEngineAPI.getBlueprint(modelId);
-            if (bp == null) {
-                // MEG sometimes uses internal name; try file stem only
-                String stem = stripExtension(file.getFileName().toString());
-                bp = ModelEngineAPI.getBlueprint(stem);
-                if (bp != null) {
-                    modelId = stem;
-                }
-            }
-            if (bp == null) {
-                plugin.getLogger().warning("Pack model not in MEG registry yet: " + modelId
-                        + " (file=" + packDir.relativize(file) + "). Check ModelEngine blueprints / reload MEG.");
-                packModels.put(modelId, Set.of());
-                continue;
-            }
-            Map<String, ?> anims = bp.getAnimations();
-            Set<String> names = anims == null
-                    ? Set.of()
-                    : anims.keySet().stream().sorted().collect(Collectors.toCollection(LinkedHashSet::new));
-            packModels.put(modelId, names);
-            plugin.getLogger().info("Pack model '" + modelId + "' animations: " + names);
-        }
-    }
-
-    private int syncToModelEngine(List<Path> bbmodels) {
-        Plugin meg = Bukkit.getPluginManager().getPlugin("ModelEngine");
-        if (meg == null) {
-            return 0;
-        }
-        Path destRoot = meg.getDataFolder().toPath().resolve("blueprints").resolve(megSubfolder);
-        try {
-            Files.createDirectories(destRoot);
-        } catch (IOException e) {
-            plugin.getLogger().severe("Cannot create MEG blueprints folder: " + e.getMessage());
-            return 0;
-        }
-
-        int copied = 0;
-        for (Path src : bbmodels) {
-            Path relative = packDir.relativize(src);
-            Path dest = destRoot.resolve(relative.toString());
-            try {
-                Files.createDirectories(dest.getParent());
-                Files.copy(src, dest, StandardCopyOption.REPLACE_EXISTING);
-                copied++;
-            } catch (IOException e) {
-                plugin.getLogger().warning("Failed copying " + relative + ": " + e.getMessage());
-            }
-        }
-        return copied;
+        ModelPack pack = getModel(resolved);
+        return pack == null ? null : pack.clip(animation);
     }
 
     private List<Path> listBbmodels() {
@@ -266,8 +153,7 @@ public final class PackService {
             Files.walkFileTree(packDir, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    String name = file.getFileName().toString().toLowerCase(Locale.ROOT);
-                    if (name.endsWith(".bbmodel")) {
+                    if (file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".bbmodel")) {
                         out.add(file);
                     }
                     return FileVisitResult.CONTINUE;
@@ -280,36 +166,32 @@ public final class PackService {
         return out;
     }
 
-    private String modelIdFromPackFile(Path file) {
-        // MEG import typically uses the file name (without extension) as model id.
-        return stripExtension(file.getFileName().toString());
-    }
-
-    private void writeReadmeIfMissing() {
+    private void writeReadme() {
         Path readme = packDir.resolve("README.txt");
         if (Files.exists(readme)) {
-            return;
+            try {
+                String existing = Files.readString(readme);
+                if (!existing.contains("LuxGestures") && !existing.contains("ModelEngine")) {
+                    return;
+                }
+            } catch (IOException ignored) {
+                return;
+            }
         }
         String text = """
                 AnimationManager pack folder
                 ============================
-                Put Blockbench .bbmodel files here (with animations named in the Animate tab).
+                Put Blockbench player-rig .bbmodel files here.
+                Bone names should match player limbs:
+                  HEAD, CHEST, HIP, RIGHT_ARM, RIGHT_FOREARM, LEFT_ARM, LEFT_FOREARM,
+                  RIGHT_LEG, RIGHT_FORELEG, LEFT_LEG, LEFT_FORELEG
 
                 Example:
-                  pack/wave.bbmodel          -> model id: wave
-                  pack/gestures/bow.bbmodel  -> model id: bow
+                  pack/samus.bbmodel   ->  /am play samus.hello
+                                           am{m=samus.hello}
 
-                On /am reload this plugin copies files into:
-                  plugins/ModelEngine/blueprints/animationmanager/
-                then asks ModelEngine to importModels().
-
-                Commands:
-                  /am play <animation> [modelId]    - play on yourself
-                  /am target <animation> [modelId]  - play on the entity you look at
-                  /am list                          - list pack models & animations
-
-                NOTE: Models must be imported by ModelEngine (resource pack included).
-                Raw pack files alone cannot render without MEG.
+                Merge plugins/AnimationManager/item-model-pack.zip into the server resource pack
+                so PixelSkin limbs render (otherwise paper items appear).
                 """;
         try {
             Files.writeString(readme, text);
@@ -323,18 +205,6 @@ public final class PackService {
     }
 
     private static @Nullable String blankToNull(@Nullable String value) {
-        if (value == null || value.isBlank()) {
-            return null;
-        }
-        return value;
-    }
-
-    private static boolean containsIgnoreCase(Set<String> set, String value) {
-        for (String s : set) {
-            if (s.equalsIgnoreCase(value)) {
-                return true;
-            }
-        }
-        return false;
+        return value == null || value.isBlank() ? null : value;
     }
 }

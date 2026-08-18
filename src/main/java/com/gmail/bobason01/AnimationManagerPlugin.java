@@ -1,40 +1,40 @@
 package com.gmail.bobason01;
 
 import com.gmail.bobason01.command.AmCommand;
-import com.gmail.bobason01.meg.ModelEngineService;
 import com.gmail.bobason01.mythic.MythicBridge;
 import com.gmail.bobason01.pack.PackService;
+import com.gmail.bobason01.runtime.AnimEngine;
+import com.gmail.bobason01.skin.PixelPackGenerator;
+import com.gmail.bobason01.skin.SkinCache;
 import org.bukkit.Bukkit;
 import org.bukkit.plugin.java.JavaPlugin;
 
 public final class AnimationManagerPlugin extends JavaPlugin {
 
     private static AnimationManagerPlugin instance;
-    private ModelEngineService modelEngineService;
     private PackService packService;
+    private SkinCache skinCache;
+    private AnimEngine animEngine;
     private MythicBridge mythicBridge;
+    private PixelPackGenerator packGenerator;
 
     @Override
     public void onEnable() {
         instance = this;
         saveDefaultConfig();
 
-        if (Bukkit.getPluginManager().getPlugin("ModelEngine") == null) {
-            getLogger().severe("ModelEngine is required. Disabling AnimationManager.");
-            Bukkit.getPluginManager().disablePlugin(this);
-            return;
-        }
-
-        this.modelEngineService = new ModelEngineService(this);
-        this.modelEngineService.reloadFromConfig();
-
         this.packService = new PackService(this);
-        // Import after a short delay so ModelEngine finishes bootstrapping.
-        Bukkit.getScheduler().runTaskLater(this, () -> {
-            if (packService != null) {
-                packService.reload();
-            }
-        }, 40L);
+        this.packService.reload();
+
+        this.skinCache = new SkinCache(this);
+        this.skinCache.reload();
+        this.skinCache.register();
+
+        this.packGenerator = new PixelPackGenerator(this);
+        this.packGenerator.generateAsync();
+
+        this.animEngine = new AnimEngine(this, packService, skinCache);
+        this.animEngine.start();
 
         AmCommand command = new AmCommand(this);
         var am = getCommand("am");
@@ -46,18 +46,10 @@ public final class AnimationManagerPlugin extends JavaPlugin {
         if (Bukkit.getPluginManager().getPlugin("MythicMobs") != null) {
             this.mythicBridge = new MythicBridge(this);
             this.mythicBridge.register();
-            getLogger().info("MythicMobs hook enabled (amstate + MEG native state).");
+            getLogger().info("MythicMobs hook enabled (am{m=model.anim}).");
         }
 
-        getServer().getScheduler().runTaskTimerAsynchronously(this, () -> {
-            long now = System.currentTimeMillis();
-            ModelEngineService service = this.modelEngineService;
-            if (service != null) {
-                service.sweepCache(now);
-            }
-        }, 20L * 30L, 20L * 30L);
-
-        getLogger().info("AnimationManager enabled. Pack folder will load shortly.");
+        getLogger().info("AnimationManager enabled.");
     }
 
     @Override
@@ -66,9 +58,13 @@ public final class AnimationManagerPlugin extends JavaPlugin {
             mythicBridge.unregister();
             mythicBridge = null;
         }
-        if (modelEngineService != null) {
-            modelEngineService.shutdown();
-            modelEngineService = null;
+        if (animEngine != null) {
+            animEngine.shutdown();
+            animEngine = null;
+        }
+        if (skinCache != null) {
+            skinCache.shutdown();
+            skinCache = null;
         }
         packService = null;
         instance = null;
@@ -78,17 +74,26 @@ public final class AnimationManagerPlugin extends JavaPlugin {
         return instance;
     }
 
-    public ModelEngineService getModelEngineService() {
-        return modelEngineService;
-    }
-
     public PackService getPackService() {
         return packService;
     }
 
+    public AnimEngine getAnimEngine() {
+        return animEngine;
+    }
+
+    public SkinCache getSkinCache() {
+        return skinCache;
+    }
+
     public void reloadPlugin() {
         reloadConfig();
-        modelEngineService.reloadFromConfig();
         packService.reload();
+        skinCache.reload();
+        animEngine.reloadFromConfig();
+        packGenerator.generateAsync();
+        if (mythicBridge != null) {
+            mythicBridge.scheduleSync();
+        }
     }
 }

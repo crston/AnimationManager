@@ -6,18 +6,17 @@
 
     <groupId>com.gmail.bobason01</groupId>
     <artifactId>AnimationManager</artifactId>
-    <version>1.0.0</version>
+    <version>1.1.0</version>
     <packaging>jar</packaging>
 
     <name>AnimationManager</name>
-    <description>High-performance ModelEngine 4 state animation controller for Paper 1.21.11</description>
+    <description>PixelSkin player-limb animator for Paper 1.21.11</description>
 
     <properties>
         <java.version>21</java.version>
         <maven.compiler.release>21</maven.compiler.release>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
         <paper.version>1.21.11-R0.1-SNAPSHOT</paper.version>
-        <modelengine.version>R4.1.0</modelengine.version>
         <mythic.version>5.6.1</mythic.version>
     </properties>
 
@@ -37,12 +36,6 @@
             <groupId>io.papermc.paper</groupId>
             <artifactId>paper-api</artifactId>
             <version>${paper.version}</version>
-            <scope>provided</scope>
-        </dependency>
-        <dependency>
-            <groupId>com.ticxo.modelengine</groupId>
-            <artifactId>ModelEngine</artifactId>
-            <version>${modelengine.version}</version>
             <scope>provided</scope>
         </dependency>
         <dependency>
@@ -79,6 +72,14 @@
                     <include>plugin.yml</include>
                     <include>config.yml</include>
                 </includes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>plugin.yml</exclude>
+                    <exclude>config.yml</exclude>
+                </excludes>
             </resource>
         </resources>
     </build>
