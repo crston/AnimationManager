@@ -9,7 +9,7 @@ softdepend: [LibsDisguises]
 commands:
   am:
     description: Play pack animations on yourself, another player, or a looked entity
-    usage: /am <play|other|target|list|stop|clear|info|reload>
+    usage: /am <play|repeat|other|target|list|stop|clear|info|reload>
     permission: animationmanager.command
     aliases: [animationmanager, animanager]
 permissions:

@@ -18,6 +18,7 @@ final class AnimSession {
     final BakedClip clip;
     final double speed;
     final HideController hide;
+    private final boolean loop;
     private final BoneDisplay[] displays;
     private final Location loc = new Location(null, 0, 0, 0);
     private final double[] yawed = new double[3];
@@ -25,13 +26,14 @@ final class AnimSession {
     private double carry;
     int spawned;
 
-    AnimSession(Entity entity, String modelId, String clipName, BakedClip clip, double speed, HideController hide) {
+    AnimSession(Entity entity, String modelId, String clipName, BakedClip clip, double speed, HideController hide, boolean loop) {
         this.entity = entity;
         this.modelId = modelId;
         this.clipName = clipName;
         this.clip = clip;
         this.speed = speed <= 0 ? 1.0D : speed;
         this.hide = hide;
+        this.loop = loop;
         this.displays = new BoneDisplay[clip.boneCount];
         for (int i = 0; i < clip.boneCount; i++) {
             displays[i] = new BoneDisplay();
@@ -83,11 +85,11 @@ final class AnimSession {
             carry -= step;
             tick += step;
         }
-        if (clip.finished(tick)) {
+        if (!loop && clip.finished(tick)) {
             return false;
         }
         if (tick >= clip.ticks) {
-            tick = clip.loop == BakedClip.LoopMode.LOOP ? tick % clip.ticks : clip.ticks - 1;
+            tick = loop || clip.loop == BakedClip.LoopMode.LOOP ? tick % clip.ticks : clip.ticks - 1;
         }
         Location base = entity.getLocation(loc);
         double bx = base.getX();

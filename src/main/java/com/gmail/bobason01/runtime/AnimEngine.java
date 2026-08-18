@@ -102,14 +102,22 @@ public final class AnimEngine implements Listener {
     }
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref) {
-        return play(entity, ref, defaultSpeed, hideBase);
+        return play(entity, ref, defaultSpeed, hideBase, 0, false);
     }
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide) {
-        return play(entity, ref, speed, hide, 0);
+        return play(entity, ref, speed, hide, 0, false);
     }
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide, int periodTicks) {
+        return play(entity, ref, speed, hide, periodTicks, false);
+    }
+
+    public boolean playRepeating(@NotNull Entity entity, @NotNull AnimRef ref) {
+        return play(entity, ref, defaultSpeed, hideBase, 0, true);
+    }
+
+    public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide, int periodTicks, boolean loop) {
         String anim = aliases.getOrDefault(ref.animation(), ref.animation());
         String modelId = packs.resolveModelForAnimation(ref.model(), anim);
         if (modelId == null) {
@@ -133,7 +141,7 @@ public final class AnimEngine implements Listener {
         stopSession(entity.getUniqueId());
         skins.resolve(
                 entity,
-                skin -> startSession(entity, pack.id, clip, speed, hide, skin),
+                skin -> startSession(entity, pack.id, clip, speed, hide, loop, skin),
                 skin -> {
                     AnimSession session = byId.get(entity.getUniqueId());
                     if (session != null) {
@@ -153,6 +161,7 @@ public final class AnimEngine implements Listener {
             BakedClip clip,
             double speed,
             boolean hide,
+            boolean loop,
             SkinCache.SkinSet skin
     ) {
         if (!aliveForAnim(entity)) {
@@ -161,7 +170,7 @@ public final class AnimEngine implements Listener {
         }
         stopSession(entity.getUniqueId());
         HideController hidden = HideController.apply(entity, hide);
-        AnimSession session = new AnimSession(entity, modelId, clip.name, clip, speed, hidden);
+        AnimSession session = new AnimSession(entity, modelId, clip.name, clip, speed, hidden, loop);
         int spawned = session.spawn(skin, skins.fallback());
         if (spawned <= 0) {
             session.destroy();

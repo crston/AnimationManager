@@ -28,7 +28,7 @@ import java.util.UUID;
 public final class AmCommand implements CommandExecutor, TabCompleter {
 
     private static final List<String> ROOT = List.of(
-            "play", "other", "target", "list", "stop", "clear", "info", "reload"
+            "play", "repeat", "other", "target", "list", "stop", "clear", "info", "reload"
     );
 
     private final AnimationManagerPlugin plugin;
@@ -40,7 +40,7 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
     @Override
     public boolean onCommand(@NotNull CommandSender sender, @NotNull Command command, @NotNull String label, @NotNull String[] args) {
         if (args.length == 0) {
-            sender.sendMessage("§e/am <play|other|target|list|stop|clear|info|reload>");
+            sender.sendMessage("§e/am <play|repeat|other|target|list|stop|clear|info|reload>");
             return true;
         }
         String sub = args[0].toLowerCase(Locale.ROOT);
@@ -93,7 +93,35 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§cConsole: /am play <player> <model.anim>");
                     yield true;
                 }
-                yield play(target, ref);
+                yield play(target, ref, false);
+            }
+            case "repeat" -> {
+                if (args.length < 2) {
+                    sender.sendMessage("§e/am repeat [player] <model.anim|anim>");
+                    yield true;
+                }
+                Entity target;
+                AnimRef ref;
+                if (args.length >= 3) {
+                    Entity named = resolveEntity(sender, args[1]);
+                    if (named != null) {
+                        target = named;
+                        ref = AnimRef.parse(args[2]);
+                    } else if (sender instanceof Player player) {
+                        target = player;
+                        ref = AnimRef.parse(args[1]);
+                    } else {
+                        sender.sendMessage("§cPlayer not found: " + args[1]);
+                        yield true;
+                    }
+                } else if (sender instanceof Player player) {
+                    target = player;
+                    ref = AnimRef.parse(args[1]);
+                } else {
+                    sender.sendMessage("§cConsole: /am repeat <player> <model.anim>");
+                    yield true;
+                }
+                yield play(target, ref, true);
             }
             case "other" -> {
                 if (args.length < 3) {
@@ -105,7 +133,7 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§cPlayer not found.");
                     yield true;
                 }
-                yield play(target, AnimRef.parse(args[2]));
+                yield play(target, AnimRef.parse(args[2]), false);
             }
             case "target" -> {
                 if (!(sender instanceof Player player)) {
@@ -121,7 +149,7 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§cNo entity in front (range " + pack.getLookRange() + ").");
                     yield true;
                 }
-                yield play(looked, AnimRef.parse(args[1]));
+                yield play(looked, AnimRef.parse(args[1]), false);
             }
             case "stop", "clear" -> {
                 Entity target = args.length >= 2 ? resolveEntity(sender, args[1]) : (sender instanceof Entity e ? e : null);
@@ -129,8 +157,7 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                     sender.sendMessage("§cEntity not found.");
                     yield true;
                 }
-                boolean ok = engine.stop(target);
-                sender.sendMessage(ok ? "§aStopped." : "§7Nothing playing.");
+                engine.stop(target);
                 yield true;
             }
             case "info" -> {
@@ -150,14 +177,18 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                 yield true;
             }
             default -> {
-                sender.sendMessage("§e/am <play|other|target|list|stop|clear|info|reload>");
+                sender.sendMessage("§e/am <play|repeat|other|target|list|stop|clear|info|reload>");
                 yield true;
             }
         };
     }
 
-    private boolean play(Entity target, AnimRef ref) {
-        plugin.getAnimEngine().play(target, ref);
+    private boolean play(Entity target, AnimRef ref, boolean repeat) {
+        if (repeat) {
+            plugin.getAnimEngine().playRepeating(target, ref);
+        } else {
+            plugin.getAnimEngine().play(target, ref);
+        }
         return true;
     }
 
@@ -169,14 +200,14 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
         }
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
-            if (sub.equals("play") || sub.equals("target")) {
+            if (sub.equals("play") || sub.equals("repeat") || sub.equals("target")) {
                 List<String> hints = new ArrayList<>(pack.listAnimations(null));
                 for (String id : pack.listModelIds()) {
                     for (String anim : pack.listAnimations(id)) {
                         hints.add(id + "." + anim);
                     }
                 }
-                if (sub.equals("play")) {
+                if (sub.equals("play") || sub.equals("repeat")) {
                     for (Player player : Bukkit.getOnlinePlayers()) {
                         hints.add(player.getName());
                     }
@@ -194,7 +225,7 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
         }
         if (args.length == 3) {
             String sub = args[0].toLowerCase(Locale.ROOT);
-            if (sub.equals("play") || sub.equals("other")) {
+            if (sub.equals("play") || sub.equals("repeat") || sub.equals("other")) {
                 List<String> hints = new ArrayList<>();
                 for (String id : pack.listModelIds()) {
                     for (String anim : pack.listAnimations(id)) {

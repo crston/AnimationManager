@@ -27,6 +27,14 @@ public final class AnimationAPI {
         return engine().play(entity, AnimRef.of(model, animation));
     }
 
+    public static boolean repeat(@NotNull Entity entity, @NotNull String modelDotAnim) {
+        return engine().playRepeating(entity, AnimRef.parse(modelDotAnim));
+    }
+
+    public static boolean repeat(@NotNull Entity entity, @NotNull String model, @NotNull String animation) {
+        return engine().playRepeating(entity, AnimRef.of(model, animation));
+    }
+
     public static boolean stop(@NotNull Entity entity) {
         return engine().stop(entity);
     }
