@@ -1,0 +1,21 @@
+name: AnimationManager
+version: ${project.version}
+main: com.gmail.bobason01.AnimationManagerPlugin
+api-version: '1.21'
+author: bobason01
+description: Pack + ModelEngine 4 state animation controller
+depend: [ModelEngine]
+softdepend: [MythicMobs]
+commands:
+  am:
+    description: Play pack/MEG animations on self or looked entity
+    usage: /am <play|target|list|attach|state|stop|clear|info|reload>
+    permission: animationmanager.command
+    aliases: [animationmanager, animanager]
+permissions:
+  animationmanager.command:
+    description: Use AnimationManager commands
+    default: op
+  animationmanager.admin:
+    description: Reload and admin controls
+    default: op
