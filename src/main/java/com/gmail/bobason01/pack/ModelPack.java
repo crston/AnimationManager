@@ -36,6 +36,23 @@ public final class ModelPack {
         return clip(name) != null;
     }
 
+    public @Nullable BakedClip defaultClip() {
+        BakedClip same = clip(id);
+        if (same != null) {
+            return same;
+        }
+        if (clips.size() == 1) {
+            return clips.values().iterator().next();
+        }
+        for (String name : new String[]{"idle", "animation", "default", "stand"}) {
+            BakedClip named = clip(name);
+            if (named != null) {
+                return named;
+            }
+        }
+        return clips.isEmpty() ? null : clips.values().iterator().next();
+    }
+
     public @NotNull Set<String> clipNames() {
         return Collections.unmodifiableSet(clips.keySet());
     }

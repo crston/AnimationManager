@@ -21,12 +21,12 @@ public final class AnimRef {
     public static @NotNull AnimRef parse(@NotNull String raw) {
         String token = raw.trim();
         int colon = token.indexOf(':');
-        if (colon > 0 && colon < token.length() - 1) {
-            return new AnimRef(token.substring(0, colon), token.substring(colon + 1));
+        if (colon > 0) {
+            return new AnimRef(token.substring(0, colon), token.substring(colon + 1).trim());
         }
         int dot = token.indexOf('.');
-        if (dot > 0 && dot < token.length() - 1) {
-            return new AnimRef(token.substring(0, dot), token.substring(dot + 1));
+        if (dot > 0) {
+            return new AnimRef(token.substring(0, dot), token.substring(dot + 1).trim());
         }
         return new AnimRef(null, token);
     }

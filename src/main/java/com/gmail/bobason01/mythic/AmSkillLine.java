@@ -68,7 +68,14 @@ final class AmSkillLine {
                 }
             }
         }
-        AnimRef ref = anim.isBlank() ? AnimRef.parse(model) : AnimRef.of(blankToNull(model), anim);
+        AnimRef ref;
+        if (!model.isBlank() && anim.isBlank()) {
+            ref = AnimRef.of(model, "");
+        } else if (anim.isBlank()) {
+            ref = AnimRef.parse(model);
+        } else {
+            ref = AnimRef.of(blankToNull(model), anim);
+        }
         Matcher timer = TIMER.matcher(raw);
         if (period <= 0 && timer.find()) {
             period = Integer.parseInt(timer.group(1));

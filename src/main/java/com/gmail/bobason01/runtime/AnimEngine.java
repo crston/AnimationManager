@@ -46,6 +46,7 @@ public final class AnimEngine implements Listener {
     private double defaultSpeed = 1.0D;
     private boolean hideBase = true;
     private final HashMap<String, String> aliases = new HashMap<>();
+    private final HashMap<String, Long> failLogAt = new HashMap<>();
 
     public AnimEngine(AnimationManagerPlugin plugin, PackService packs, SkinCache skins) {
         this.plugin = plugin;
@@ -66,6 +67,7 @@ public final class AnimEngine implements Listener {
         double dist = Math.max(8.0D, cfg.getDouble("performance.view-distance", 48.0D));
         this.viewDistSq = dist * dist;
         aliases.clear();
+        failLogAt.clear();
         var section = cfg.getConfigurationSection("aliases");
         if (section != null) {
             for (String key : section.getKeys(false)) {
@@ -99,6 +101,7 @@ public final class AnimEngine implements Listener {
         }
         sessionCount = 0;
         byId.clear();
+        failLogAt.clear();
     }
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref) {
@@ -119,23 +122,32 @@ public final class AnimEngine implements Listener {
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide, int periodTicks, boolean loop) {
         String anim = aliases.getOrDefault(ref.animation(), ref.animation());
-        String modelId = packs.resolveModelForAnimation(ref.model(), anim);
+        String preferred = ref.model();
+        if ((preferred == null || preferred.isBlank()) && !anim.isBlank() && packs.getModel(anim) != null) {
+            preferred = anim;
+            anim = "";
+        }
+        if ((preferred == null || preferred.isBlank()) && anim.isBlank()) {
+            warnFail("empty", "Play failed: missing model/animation");
+            return false;
+        }
+        String modelId = packs.resolveModelForAnimation(preferred, anim.isBlank() ? preferred : anim);
         if (modelId == null) {
-            plugin.getLogger().warning("Play failed: no model for '" + ref.display() + "'");
+            warnFail("nomodel:" + ref.display(), "Play failed: no model for '" + ref.display() + "'");
             return false;
         }
         ModelPack pack = packs.getModel(modelId);
         if (pack == null) {
-            plugin.getLogger().warning("Play failed: model '" + modelId + "' not loaded");
+            warnFail("missing:" + modelId, "Play failed: model '" + modelId + "' not loaded");
             return false;
         }
-        BakedClip clip = pack.clip(anim);
+        BakedClip clip = anim.isBlank() ? pack.defaultClip() : pack.clip(anim);
         if (clip == null) {
-            plugin.getLogger().warning("Play failed: animation '" + anim + "' not in model '" + modelId + "'. Have: " + pack.clipNames());
+            warnFail(modelId + ":" + anim, "Play failed: animation '" + anim + "' not in model '" + modelId + "'. Have: " + pack.clipNames());
             return false;
         }
         if (clip.boneCount <= 0) {
-            plugin.getLogger().warning("Play failed: '" + modelId + "' has no bones in the outliner");
+            warnFail("bones:" + modelId, "Play failed: '" + modelId + "' has no bones in the outliner");
             return false;
         }
         stopSession(entity.getUniqueId());
@@ -165,7 +177,7 @@ public final class AnimEngine implements Listener {
             SkinCache.SkinSet skin
     ) {
         if (!aliveForAnim(entity)) {
-            plugin.getLogger().warning("Play failed: entity not usable (" + entity.getType() + " " + entity.getName() + ")");
+            warnFail("entity:" + entity.getType(), "Play failed: entity not usable (" + entity.getType() + " " + entity.getName() + ")");
             return;
         }
         stopSession(entity.getUniqueId());
@@ -174,7 +186,7 @@ public final class AnimEngine implements Listener {
         int spawned = session.spawn(skin, skins.fallback());
         if (spawned <= 0) {
             session.destroy();
-            plugin.getLogger().warning("Play failed: spawned 0 displays for " + modelId + "." + clip.name);
+            warnFail("spawn:" + modelId + "." + clip.name, "Play failed: spawned 0 displays for " + modelId + "." + clip.name);
             return;
         }
         addSession(session);
@@ -354,6 +366,19 @@ public final class AnimEngine implements Listener {
     @EventHandler
     public void onWorld(PlayerChangedWorldEvent event) {
         stop(event.getPlayer());
+    }
+
+    private void warnFail(String key, String message) {
+        long now = System.currentTimeMillis();
+        Long last = failLogAt.get(key);
+        if (last != null && now - last < 30_000L) {
+            return;
+        }
+        if (failLogAt.size() > 64) {
+            failLogAt.clear();
+        }
+        failLogAt.put(key, now);
+        plugin.getLogger().warning(message);
     }
 
     private static final class Repeat {
