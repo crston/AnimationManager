@@ -1,5 +1,7 @@
 # AnimationManager — player-limb animator
 # Merge plugins/AnimationManager/item-model-pack.zip into the server resource pack.
+#
+# hide-base: invisibility + strip armor/hands while PixelSkin limbs animate; gear restored on stop.
 
 defaults:
   speed: 1.0

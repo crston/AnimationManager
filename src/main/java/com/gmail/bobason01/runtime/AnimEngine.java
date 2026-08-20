@@ -1,6 +1,7 @@
 package com.gmail.bobason01.runtime;
 
 import com.gmail.bobason01.AnimationManagerPlugin;
+import com.gmail.bobason01.api.PackedClip;
 import com.gmail.bobason01.pack.BakedClip;
 import com.gmail.bobason01.pack.ModelPack;
 import com.gmail.bobason01.pack.PackService;
@@ -20,7 +21,6 @@ import org.bukkit.event.player.PlayerArmorStandManipulateEvent;
 import org.bukkit.event.player.PlayerChangedWorldEvent;
 import org.bukkit.event.player.PlayerInteractAtEntityEvent;
 import org.bukkit.event.player.PlayerInteractEntityEvent;
-import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.event.player.PlayerQuitEvent;
 import org.bukkit.scheduler.BukkitTask;
 import org.jetbrains.annotations.NotNull;
@@ -118,6 +118,60 @@ public final class AnimEngine implements Listener {
 
     public boolean playRepeating(@NotNull Entity entity, @NotNull AnimRef ref) {
         return play(entity, ref, defaultSpeed, hideBase, 0, true);
+    }
+
+    public @Nullable PackedClip packedClip(@NotNull AnimRef ref) {
+        Resolved resolved = resolve(ref);
+        if (resolved == null) {
+            return null;
+        }
+        BakedClip clip = resolved.clip;
+        String[] limbs = new String[clip.boneCount];
+        for (int i = 0; i < clip.boneCount; i++) {
+            LimbType limb = clip.limbOf[i];
+            limbs[i] = limb == null ? null : limb.name();
+        }
+        byte loop = switch (clip.loop) {
+            case ONCE -> PackedClip.LOOP_ONCE;
+            case HOLD -> PackedClip.LOOP_HOLD;
+            case LOOP -> PackedClip.LOOP_LOOP;
+        };
+        return new PackedClip(
+                resolved.modelId,
+                clip.name,
+                clip.ticks,
+                clip.boneCount,
+                loop,
+                clip.pos,
+                clip.rot,
+                clip.hidden,
+                limbs
+        );
+    }
+
+    private @Nullable Resolved resolve(@NotNull AnimRef ref) {
+        String anim = aliases.getOrDefault(ref.animation(), ref.animation());
+        String preferred = ref.model();
+        if ((preferred == null || preferred.isBlank()) && !anim.isBlank() && packs.getModel(anim) != null) {
+            preferred = anim;
+            anim = "";
+        }
+        if ((preferred == null || preferred.isBlank()) && anim.isBlank()) {
+            return null;
+        }
+        String modelId = packs.resolveModelForAnimation(preferred, anim.isBlank() ? preferred : anim);
+        if (modelId == null) {
+            return null;
+        }
+        ModelPack pack = packs.getModel(modelId);
+        if (pack == null) {
+            return null;
+        }
+        BakedClip clip = anim.isBlank() ? pack.defaultClip() : pack.clip(anim);
+        if (clip == null || clip.boneCount <= 0) {
+            return null;
+        }
+        return new Resolved(pack.id, clip);
     }
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide, int periodTicks, boolean loop) {
@@ -330,17 +384,6 @@ public final class AnimEngine implements Listener {
     }
 
     @EventHandler
-    public void onJoin(PlayerJoinEvent event) {
-        Player joiner = event.getPlayer();
-        for (int i = 0; i < sessionCount; i++) {
-            HideController hide = sessions[i].hide;
-            if (hide != null) {
-                hide.hideFrom(joiner);
-            }
-        }
-    }
-
-    @EventHandler
     public void onQuit(PlayerQuitEvent event) {
         stop(event.getPlayer());
     }
@@ -380,6 +423,8 @@ public final class AnimEngine implements Listener {
         failLogAt.put(key, now);
         plugin.getLogger().warning(message);
     }
+
+    private record Resolved(String modelId, BakedClip clip) {}
 
     private static final class Repeat {
         final UUID id;

@@ -90,6 +90,8 @@ final class BoneDisplay {
         stand = at.getWorld().spawn(at, ArmorStand.class, CreatureSpawnEvent.SpawnReason.CUSTOM, spawned -> {
             spawned.setPersistent(false);
             spawned.setInvisible(true);
+            spawned.setCustomNameVisible(false);
+            spawned.customName(null);
             spawned.setMarker(false);
             spawned.setGravity(false);
             spawned.setSilent(true);
@@ -163,7 +165,7 @@ final class BoneDisplay {
         holding = false;
     }
 
-    private static void snap(ArmorStand stand, double x, double y, double z, float yaw) {
+    static void snap(ArmorStand stand, double x, double y, double z, float yaw) {
         resolve(stand);
         Method handle = getHandle;
         Method move = moveTo;

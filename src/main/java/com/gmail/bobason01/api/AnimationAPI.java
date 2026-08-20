@@ -2,9 +2,15 @@ package com.gmail.bobason01.api;
 
 import com.gmail.bobason01.AnimationManagerPlugin;
 import com.gmail.bobason01.runtime.AnimEngine;
+import com.gmail.bobason01.runtime.LimbType;
+import com.gmail.bobason01.skin.SkinCache;
 import com.gmail.bobason01.util.AnimRef;
 import org.bukkit.entity.Entity;
+import org.bukkit.inventory.ItemStack;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
+
+import java.util.function.Consumer;
 
 public final class AnimationAPI {
 
@@ -17,6 +23,58 @@ public final class AnimationAPI {
             throw new IllegalStateException("AnimationManager is not enabled");
         }
         return plugin.getAnimEngine();
+    }
+
+    /**
+     * Resolve a baked clip without spawning entities. Arrays are shared; do not mutate.
+     */
+    public static @Nullable PackedClip packedClip(@NotNull String modelDotAnim) {
+        AnimationManagerPlugin plugin = AnimationManagerPlugin.get();
+        if (plugin == null) {
+            return null;
+        }
+        return plugin.getAnimEngine().packedClip(AnimRef.parse(modelDotAnim));
+    }
+
+    /**
+     * Steve immediately, real skin when ready. {@code onItems} may run twice on the main thread.
+     */
+    public static void resolveLimbItems(
+            @NotNull Entity entity,
+            @NotNull PackedClip clip,
+            @NotNull Consumer<ItemStack[]> onItems
+    ) {
+        AnimationManagerPlugin plugin = AnimationManagerPlugin.get();
+        if (plugin == null) {
+            return;
+        }
+        SkinCache skins = plugin.getSkinCache();
+        skins.resolve(
+                entity,
+                skin -> onItems.accept(itemsFor(clip, skin, skins.fallback())),
+                skin -> onItems.accept(itemsFor(clip, skin, skins.fallback()))
+        );
+    }
+
+    private static ItemStack[] itemsFor(PackedClip clip, SkinCache.SkinSet skin, ItemStack fallback) {
+        int n = clip.boneCount;
+        ItemStack[] items = new ItemStack[n];
+        String[] keys = clip.limbKeys;
+        for (int i = 0; i < n; i++) {
+            ItemStack item = fallback;
+            if (keys != null && keys[i] != null) {
+                try {
+                    LimbType limb = LimbType.valueOf(keys[i]);
+                    ItemStack mapped = skin.items.get(limb);
+                    if (mapped != null) {
+                        item = mapped;
+                    }
+                } catch (IllegalArgumentException ignored) {
+                }
+            }
+            items[i] = item;
+        }
+        return items;
     }
 
     public static boolean play(@NotNull Entity entity, @NotNull String modelDotAnim) {

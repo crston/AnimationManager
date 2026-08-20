@@ -5,7 +5,7 @@ api-version: '1.21'
 author: crston
 description: PixelSkin player-limb animator for Paper
 loadbefore: [MythicMobs]
-softdepend: [LibsDisguises]
+softdepend: [LibsDisguises, HMCCosmetics]
 commands:
   am:
     description: Play pack animations on yourself, another player, or a looked entity
