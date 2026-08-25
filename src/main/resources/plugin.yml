@@ -1,11 +1,10 @@
 name: AnimationManager
-version: ${project.version}
+version: 1.1.0
 main: com.gmail.bobason01.AnimationManagerPlugin
 api-version: '1.21'
 author: crston
 description: PixelSkin player-limb animator for Paper
-loadbefore: [MythicMobs]
-softdepend: [LibsDisguises, HMCCosmetics]
+softdepend: [MythicMobs, LibsDisguises, HMCCosmetics]
 commands:
   am:
     description: Play pack animations on yourself, another player, or a looked entity

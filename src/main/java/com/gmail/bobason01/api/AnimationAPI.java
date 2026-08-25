@@ -78,7 +78,21 @@ public final class AnimationAPI {
     }
 
     public static boolean play(@NotNull Entity entity, @NotNull String modelDotAnim) {
-        return engine().play(entity, AnimRef.parse(modelDotAnim));
+        // This overload is the one other plugins (e.g. CinematicManager) reach via
+        // reflection. When called that way, any exception thrown here arrives at the
+        // caller wrapped in InvocationTargetException, whose getMessage() is always
+        // null - so log t (not just t.getMessage()) here, at the point the real
+        // exception is still unwrapped, so the actual cause is never lost to a
+        // caller that only logs the wrapper's message.
+        try {
+            return engine().play(entity, AnimRef.parse(modelDotAnim));
+        } catch (Throwable t) {
+            AnimationManagerPlugin plugin = AnimationManagerPlugin.get();
+            if (plugin != null) {
+                plugin.getLogger().warning("[AnimationAPI] play(" + entity + ", " + modelDotAnim + ") failed: " + t);
+            }
+            throw t;
+        }
     }
 
     public static boolean play(@NotNull Entity entity, @NotNull String model, @NotNull String animation) {

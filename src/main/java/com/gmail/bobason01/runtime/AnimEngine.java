@@ -175,6 +175,13 @@ public final class AnimEngine implements Listener {
     }
 
     public boolean play(@NotNull Entity entity, @NotNull AnimRef ref, double speed, boolean hide, int periodTicks, boolean loop) {
+        // Every warnFail() below is now tagged with the entity's own uuid, both in the
+        // rate-limit key and in the printed message. Previously all of these shared
+        // untagged keys ("empty", "bones:"+modelId, etc.), so a failure on one mob could
+        // silently suppress the identical failure on a totally different mob for the
+        // next 30s - making a log line impossible to attribute to a specific entity
+        // when more than one mob on the server was failing the same way.
+        String who = entity.getType() + "/" + entity.getUniqueId();
         String anim = aliases.getOrDefault(ref.animation(), ref.animation());
         String preferred = ref.model();
         if ((preferred == null || preferred.isBlank()) && !anim.isBlank() && packs.getModel(anim) != null) {
@@ -182,26 +189,26 @@ public final class AnimEngine implements Listener {
             anim = "";
         }
         if ((preferred == null || preferred.isBlank()) && anim.isBlank()) {
-            warnFail("empty", "Play failed: missing model/animation");
+            warnFail("empty:" + entity.getUniqueId(), "Play failed: missing model/animation (entity=" + who + ", raw ref='" + ref.display() + "')");
             return false;
         }
         String modelId = packs.resolveModelForAnimation(preferred, anim.isBlank() ? preferred : anim);
         if (modelId == null) {
-            warnFail("nomodel:" + ref.display(), "Play failed: no model for '" + ref.display() + "'");
+            warnFail("nomodel:" + ref.display() + ":" + entity.getUniqueId(), "Play failed: no model for '" + ref.display() + "' (entity=" + who + ")");
             return false;
         }
         ModelPack pack = packs.getModel(modelId);
         if (pack == null) {
-            warnFail("missing:" + modelId, "Play failed: model '" + modelId + "' not loaded");
+            warnFail("missing:" + modelId + ":" + entity.getUniqueId(), "Play failed: model '" + modelId + "' not loaded (entity=" + who + ")");
             return false;
         }
         BakedClip clip = anim.isBlank() ? pack.defaultClip() : pack.clip(anim);
         if (clip == null) {
-            warnFail(modelId + ":" + anim, "Play failed: animation '" + anim + "' not in model '" + modelId + "'. Have: " + pack.clipNames());
+            warnFail(modelId + ":" + anim + ":" + entity.getUniqueId(), "Play failed: animation '" + anim + "' not in model '" + modelId + "'. Have: " + pack.clipNames() + " (entity=" + who + ")");
             return false;
         }
         if (clip.boneCount <= 0) {
-            warnFail("bones:" + modelId, "Play failed: '" + modelId + "' has no bones in the outliner");
+            warnFail("bones:" + modelId + ":" + entity.getUniqueId(), "Play failed: '" + modelId + "' has no bones in the outliner (entity=" + who + ")");
             return false;
         }
         stopSession(entity.getUniqueId());
@@ -231,7 +238,7 @@ public final class AnimEngine implements Listener {
             SkinCache.SkinSet skin
     ) {
         if (!aliveForAnim(entity)) {
-            warnFail("entity:" + entity.getType(), "Play failed: entity not usable (" + entity.getType() + " " + entity.getName() + ")");
+            warnFail("entity:" + entity.getUniqueId(), "Play failed: entity not usable (" + entity.getType() + " " + entity.getName() + " " + entity.getUniqueId() + ")");
             return;
         }
         stopSession(entity.getUniqueId());
@@ -240,7 +247,7 @@ public final class AnimEngine implements Listener {
         int spawned = session.spawn(skin, skins.fallback());
         if (spawned <= 0) {
             session.destroy();
-            warnFail("spawn:" + modelId + "." + clip.name, "Play failed: spawned 0 displays for " + modelId + "." + clip.name);
+            warnFail("spawn:" + modelId + "." + clip.name + ":" + entity.getUniqueId(), "Play failed: spawned 0 displays for " + modelId + "." + clip.name + " (entity=" + entity.getType() + "/" + entity.getUniqueId() + ")");
             return;
         }
         addSession(session);

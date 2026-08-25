@@ -201,7 +201,11 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
         if (args.length == 2) {
             String sub = args[0].toLowerCase(Locale.ROOT);
             if (sub.equals("play") || sub.equals("repeat") || sub.equals("target")) {
-                List<String> hints = new ArrayList<>(pack.listAnimations(null));
+                // Only "model.anim" suggestions - a bare "hello" (from
+                // pack.listAnimations(null)) doesn't say which .bbmodel it comes from,
+                // and is exactly the ambiguous form that ended up copy-pasted into
+                // MythicMobs configs as "am{m=hello}" with no model qualifier.
+                List<String> hints = new ArrayList<>();
                 for (String id : pack.listModelIds()) {
                     for (String anim : pack.listAnimations(id)) {
                         hints.add(id + "." + anim);
@@ -232,7 +236,6 @@ public final class AmCommand implements CommandExecutor, TabCompleter {
                         hints.add(id + "." + anim);
                     }
                 }
-                hints.addAll(pack.listAnimations(null));
                 return StringUtil.copyPartialMatches(args[2], hints, new ArrayList<>());
             }
         }

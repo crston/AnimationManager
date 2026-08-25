@@ -9,6 +9,7 @@ import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.ItemStack;
+import org.jetbrains.annotations.Nullable;
 
 final class AnimSession {
 
@@ -22,6 +23,7 @@ final class AnimSession {
     private final BoneDisplay[] displays;
     private final Location loc = new Location(null, 0, 0, 0);
     private final double[] yawed = new double[3];
+    private @Nullable GearDisplay gearDisplay;
     private int tick;
     private double carry;
     int spawned;
@@ -57,6 +59,12 @@ final class AnimSession {
             poseInto(i, o, bx, by, bz, sin, cos, yaw);
             displays[i].spawn(loc, itemFor(i, skin, fallback), clip.rot[o], clip.rot[o + 1], clip.rot[o + 2]);
             spawned++;
+        }
+        // Ride the same baked bone positions/rotations with the player's real armor
+        // so it moves together with the PixelSkin animation instead of staying
+        // frozen on the (hidden) real body.
+        if (hide != null) {
+            gearDisplay = GearDisplay.spawn(loc, bx, by, bz, yaw, clip.pos, clip.rot, clip.limbOf, hide.gearSnapshot());
         }
         return spawned;
     }
@@ -114,12 +122,19 @@ final class AnimSession {
             poseInto(i, o, bx, by, bz, sin, cos, yaw);
             display.update(loc, yaw, rot[o], rot[o + 1], rot[o + 2], hidden[hideBase + i]);
         }
+        if (gearDisplay != null) {
+            gearDisplay.update(bx, by, bz, yaw, clip.pos, rot, poseBase);
+        }
         return true;
     }
 
     void destroy() {
         for (BoneDisplay display : displays) {
             display.despawn();
+        }
+        if (gearDisplay != null) {
+            gearDisplay.despawn();
+            gearDisplay = null;
         }
         if (hide != null) {
             hide.restore();

@@ -20,11 +20,22 @@ import org.bukkit.potion.PotionEffectType;
 import org.jetbrains.annotations.Nullable;
 
 /**
- * Hides the live skin with invisibility and hides worn armor/held gear from
- * other viewers purely via equipment packets while PixelSkin plays. The real
- * equipment on the entity is never touched, so gear-bound attribute modifiers
- * (e.g. MMOItems max-health stats) are never recalculated and health can't
- * drop from this. The client-facing render is restored when the animation stops.
+ * Hides the live skin with invisibility and hides worn armor/held gear while
+ * PixelSkin plays. Armor is actually removed from the real equipment slots (not
+ * just faked via equipment packets) - packet-only hiding looked right to OTHER
+ * viewers but not to the wearer's own client: a player's own third-person (F5)
+ * render sources its equipped items from its own tracked inventory state rather
+ * than from equipment-sync packets aimed at its own entity ID, so a fake "empty"
+ * packet sent to the wearer about themselves is simply not applied - the wearer
+ * kept seeing their own "hidden" armor even though everyone else saw it hidden
+ * correctly. Actually clearing the slot fixes that for every viewer uniformly.
+ * <p>
+ * The real risk with actually removing gear is health: some plugins (e.g.
+ * MMOItems) attach max-health attribute modifiers to armor, so removing it can
+ * clamp current health down, and Bukkit does not restore that clamped amount on
+ * its own once the attribute comes back. We explicitly snapshot health before
+ * clearing and restore it after re-equipping (see restore()), so health can't
+ * end up permanently lower than it was before the animation started.
  */
 final class HideController {
 
@@ -42,9 +53,12 @@ final class HideController {
     private final Location nameLoc = new Location(null, 0, 0, 0);
     private final ItemStack[] savedGear = new ItemStack[GEAR_SLOTS.length];
     private final boolean hasGear;
+    private double savedHealth = -1;
     private @Nullable TextDisplay namePlate;
     private final CosmeticHider cosmetics;
     private int age;
+    private @Nullable Object disguiseWatcher;
+    private boolean disguiseWasInvisible;
 
     private HideController(Entity entity, Plugin plugin) {
         this.entity = entity;
@@ -57,12 +71,82 @@ final class HideController {
             added = living.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, -1, 0, false, false, false));
         }
         this.addedInvis = added;
-        mergeHmc();
         this.hasGear = snapshotGear();
-        hideEquipmentPackets();
+        if (this.hasGear && entity instanceof LivingEntity living) {
+            savedHealth = living.getHealth();
+        }
+        clearRealGear();
+        applyDisguiseHide(plugin);
         this.cosmetics = new CosmeticHider(plugin, entity);
         if (!(entity instanceof Player)) {
             spawnNamePlate();
+        }
+    }
+
+    /**
+     * A LibsDisguises disguise renders itself from its own watcher, independent of the
+     * real entity's {@link LivingEntity#setInvisible}. Setting the real mob invisible
+     * above does nothing to a disguised mob's visible body - the disguise just keeps
+     * standing there in its idle pose, fully overlapping the limb displays this class
+     * spawns, which reads as "the animation isn't playing" even though it actually is.
+     * Mirror the invisibility onto the disguise's own watcher too so the disguise body
+     * vanishes the same way the real (undisguised) body does. No compile-time
+     * LibsDisguises dependency here, so this goes through reflection - same approach as
+     * {@code skin.DisguiseSkinLookup}.
+     */
+    private void applyDisguiseHide(Plugin plugin) {
+        try {
+            if (Bukkit.getPluginManager().getPlugin("LibsDisguises") == null) {
+                return;
+            }
+            Class<?> api = Class.forName("me.libraryaddict.disguise.DisguiseAPI");
+            Object disguise = api.getMethod("getDisguise", Entity.class).invoke(null, entity);
+            if (disguise == null) {
+                return;
+            }
+            Object watcher = disguise.getClass().getMethod("getWatcher").invoke(disguise);
+            if (watcher == null) {
+                return;
+            }
+            Object was = invokeQuiet(watcher, "isInvisible");
+            disguiseWasInvisible = was instanceof Boolean b && b;
+            watcher.getClass().getMethod("setInvisible", boolean.class).invoke(watcher, true);
+            disguiseWatcher = watcher;
+        } catch (Throwable t) {
+            plugin.getLogger().warning("[AnimationManager] HideController: disguise-hide reflection failed: " + t);
+        }
+    }
+
+    private void reassertDisguiseHide() {
+        if (disguiseWatcher == null) {
+            return;
+        }
+        try {
+            Object current = invokeQuiet(disguiseWatcher, "isInvisible");
+            if (!(current instanceof Boolean b) || !b) {
+                disguiseWatcher.getClass().getMethod("setInvisible", boolean.class).invoke(disguiseWatcher, true);
+            }
+        } catch (Throwable ignored) {
+        }
+    }
+
+    private void restoreDisguiseHide() {
+        if (disguiseWatcher == null) {
+            return;
+        }
+        try {
+            disguiseWatcher.getClass().getMethod("setInvisible", boolean.class).invoke(disguiseWatcher, disguiseWasInvisible);
+        } catch (Throwable ignored) {
+        } finally {
+            disguiseWatcher = null;
+        }
+    }
+
+    private static @Nullable Object invokeQuiet(Object target, String method) {
+        try {
+            return target.getClass().getMethod(method).invoke(target);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
@@ -80,25 +164,36 @@ final class HideController {
     void tick() {
         tickName();
         cosmetics.tick();
-        hideEquipmentPackets();
         if ((++age & RESYNC_MASK) != 0) {
             return;
         }
-        if (entity instanceof LivingEntity living && living.isValid() && !living.isInvisible()) {
-            living.setInvisible(true);
+        reassertDisguiseHide();
+        if (entity instanceof LivingEntity living && living.isValid()) {
+            if (!living.isInvisible()) {
+                living.setInvisible(true);
+            }
+            // Something else (a plugin, a respawn/reload of equipment) could in
+            // principle re-equip the real gear mid-animation; keep enforcing the
+            // clear on the same slow cadence as the invisibility resync above.
+            clearRealGear();
         }
     }
 
+    /**
+     * Real armor/weapon snapshot, indexed by {@link EquipmentSlot#ordinal()} so it can
+     * be passed straight into {@link GearDisplay#spawn}.
+     */
     ItemStack[] gearSnapshot() {
-        ItemStack[] copy = new ItemStack[savedGear.length];
-        for (int i = 0; i < savedGear.length; i++) {
-            copy[i] = savedGear[i];
+        ItemStack[] out = new ItemStack[EquipmentSlot.values().length];
+        for (int i = 0; i < GEAR_SLOTS.length; i++) {
+            out[GEAR_SLOTS[i].ordinal()] = savedGear[i];
         }
-        return copy;
+        return out;
     }
 
     void restore() {
         removeNamePlate();
+        restoreDisguiseHide();
         if (!entity.isValid()) {
             cosmetics.restore();
             return;
@@ -111,65 +206,46 @@ final class HideController {
             }
         }
         if (hasGear) {
-            showEquipmentPackets();
+            restoreRealGear();
         }
         cosmetics.restore();
     }
 
-    private void mergeHmc() {
-        var cosmetics = HmcGear.items(entity.getUniqueId());
-        if (cosmetics.isEmpty() || !(entity instanceof LivingEntity living)) {
+    private void clearRealGear() {
+        if (!hasGear || !(entity instanceof LivingEntity living) || !living.isValid()) {
             return;
         }
         EntityEquipment equipment = living.getEquipment();
-        for (var e : cosmetics.entrySet()) {
-            int i = indexOf(e.getKey());
-            if (i < 0) {
-                continue;
-            }
-            if (savedGear[i] == null) {
-                savedGear[i] = e.getValue();
-            }
-        }
         if (equipment == null) {
             return;
         }
-    }
-
-    private static int indexOf(EquipmentSlot slot) {
         for (int i = 0; i < GEAR_SLOTS.length; i++) {
-            if (GEAR_SLOTS[i] == slot) {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private void hideEquipmentPackets() {
-        if (!(entity instanceof LivingEntity living) || !living.isValid()) {
-            return;
-        }
-        for (Player viewer : entity.getWorld().getPlayers()) {
-            try {
-                for (EquipmentSlot slot : GEAR_SLOTS) {
-                    viewer.sendEquipmentChange(living, slot, ItemStack.empty());
-                }
-            } catch (Throwable ignored) {
+            if (savedGear[i] != null) {
+                equipment.setItem(GEAR_SLOTS[i], ItemStack.empty());
             }
         }
     }
 
-    private void showEquipmentPackets() {
+    private void restoreRealGear() {
         if (!(entity instanceof LivingEntity living) || !living.isValid()) {
             return;
         }
-        for (Player viewer : entity.getWorld().getPlayers()) {
-            try {
-                for (int i = 0; i < GEAR_SLOTS.length; i++) {
-                    viewer.sendEquipmentChange(living, GEAR_SLOTS[i], savedGear[i] == null ? ItemStack.empty() : savedGear[i]);
-                }
-            } catch (Throwable ignored) {
+        EntityEquipment equipment = living.getEquipment();
+        if (equipment == null) {
+            return;
+        }
+        for (int i = 0; i < GEAR_SLOTS.length; i++) {
+            if (savedGear[i] != null) {
+                equipment.setItem(GEAR_SLOTS[i], savedGear[i]);
             }
+        }
+        // Undo any max-health clamp that happened while gear-derived attribute
+        // modifiers (e.g. MMOItems) were briefly gone - see the class doc comment.
+        if (savedHealth >= 0) {
+            double max = living.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH) != null
+                    ? living.getAttribute(org.bukkit.attribute.Attribute.MAX_HEALTH).getValue()
+                    : living.getHealth();
+            living.setHealth(Math.max(0, Math.min(savedHealth, max)));
         }
     }
 
@@ -181,17 +257,15 @@ final class HideController {
         if (equipment == null) {
             return false;
         }
-        // Read-only: the real armor/weapon stays equipped the whole time so any
-        // attribute modifiers baked into the gear (e.g. MMOItems max-health stats)
-        // are never recalculated. Only the client-facing render is hidden, via
-        // hideEquipmentPackets()/showEquipmentPackets() below.
+        boolean any = false;
         for (int i = 0; i < GEAR_SLOTS.length; i++) {
             ItemStack item = equipment.getItem(GEAR_SLOTS[i]);
             if (item != null && !item.getType().isAir()) {
                 savedGear[i] = item.clone();
+                any = true;
             }
         }
-        return true;
+        return any;
     }
 
     private void spawnNamePlate() {
