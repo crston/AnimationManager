@@ -19,6 +19,8 @@ import org.bukkit.potion.PotionEffect;
 import org.bukkit.potion.PotionEffectType;
 import org.jetbrains.annotations.Nullable;
 
+import java.lang.reflect.Method;
+
 /**
  * Hides the live skin with invisibility and hides worn armor/held gear while
  * PixelSkin plays. Armor is actually removed from the real equipment slots (not
@@ -52,6 +54,13 @@ final class HideController {
     private final boolean addedInvis;
     private final Location nameLoc = new Location(null, 0, 0, 0);
     private final ItemStack[] savedGear = new ItemStack[GEAR_SLOTS.length];
+    // Parallel to savedGear: true where that slot's item actually came off the
+    // real entity's own Bukkit equipment, false where it came off a LibsDisguises
+    // watcher overlay instead - see snapshotGear()/disguiseEquipmentItem(). Only
+    // real-sourced slots may ever be cleared/restored on the real entity; a
+    // disguise-sourced item must never be written onto the real entity's
+    // equipment (it was never really equipped there).
+    private final boolean[] savedFromReal = new boolean[GEAR_SLOTS.length];
     private final boolean hasGear;
     private double savedHealth = -1;
     private @Nullable TextDisplay namePlate;
@@ -71,12 +80,17 @@ final class HideController {
             added = living.addPotionEffect(new PotionEffect(PotionEffectType.INVISIBILITY, -1, 0, false, false, false));
         }
         this.addedInvis = added;
+        // Resolve the disguise watcher BEFORE snapshotting gear: a LibsDisguises
+        // PlayerDisguise renders its own worn armor/weapon from the watcher's own
+        // equipment overlay, independent of the real entity's Bukkit equipment -
+        // snapshotGear() below needs disguiseWatcher already set so it can find
+        // gear that only exists on the disguise, not the real entity.
+        applyDisguiseHide(plugin);
         this.hasGear = snapshotGear();
         if (this.hasGear && entity instanceof LivingEntity living) {
             savedHealth = living.getHealth();
         }
         clearRealGear();
-        applyDisguiseHide(plugin);
         this.cosmetics = new CosmeticHider(plugin, entity);
         if (!(entity instanceof Player)) {
             spawnNamePlate();
@@ -220,7 +234,10 @@ final class HideController {
             return;
         }
         for (int i = 0; i < GEAR_SLOTS.length; i++) {
-            if (savedGear[i] != null) {
+            // Only clear a slot that actually held real equipment - a slot whose
+            // gear came from the disguise watcher instead was never really equipped
+            // here, so there is nothing on the real entity to clear.
+            if (savedGear[i] != null && savedFromReal[i]) {
                 equipment.setItem(GEAR_SLOTS[i], ItemStack.empty());
             }
         }
@@ -235,7 +252,12 @@ final class HideController {
             return;
         }
         for (int i = 0; i < GEAR_SLOTS.length; i++) {
-            if (savedGear[i] != null) {
+            // Symmetric with clearRealGear(): only write a disguise-sourced item
+            // back to the real entity's equipment if it was real to begin with -
+            // otherwise this would permanently "really" equip the mob with an item
+            // it only ever wore through its disguise (e.g. handing it real armor
+            // stats/attributes it was never actually meant to have).
+            if (savedGear[i] != null && savedFromReal[i]) {
                 equipment.setItem(GEAR_SLOTS[i], savedGear[i]);
             }
         }
@@ -249,23 +271,87 @@ final class HideController {
         }
     }
 
+    /**
+     * Checked in this order: the LibsDisguises watcher first (a disguised mob's
+     * actually VISIBLE armor/weapon is that overlay, independent of the real
+     * entity - see disguiseEquipmentItem()'s own javadoc), then the real entity's
+     * own equipment as a fallback. Without the disguise check, a disguised NPC's
+     * gear would be invisible to snapshotGear() entirely (entity.getEquipment()
+     * reports empty air), so GearDisplay would spawn zero armor/weapon pieces for
+     * it - the animation would still play, just visibly "bare" next to the same
+     * animation on a real player, where getEquipment() finds the gear directly.
+     */
     private boolean snapshotGear() {
         if (!(entity instanceof LivingEntity living)) {
             return false;
         }
         EntityEquipment equipment = living.getEquipment();
-        if (equipment == null) {
-            return false;
-        }
         boolean any = false;
         for (int i = 0; i < GEAR_SLOTS.length; i++) {
-            ItemStack item = equipment.getItem(GEAR_SLOTS[i]);
+            ItemStack item = disguiseEquipmentItem(GEAR_SLOTS[i]);
+            boolean fromDisguise = item != null && !item.getType().isAir();
+            if (!fromDisguise && equipment != null) {
+                item = equipment.getItem(GEAR_SLOTS[i]);
+            }
             if (item != null && !item.getType().isAir()) {
                 savedGear[i] = item.clone();
+                savedFromReal[i] = !fromDisguise;
                 any = true;
             }
         }
         return any;
+    }
+
+    // LibsDisguises' equipment getters vary a little by watcher subtype/version
+    // (LivingWatcher exposes getHelmet()/getChestplate()/etc AND a
+    // getItemStack(EquipmentSlot) overload depending on build), and this class does
+    // not compile against LibsDisguises directly - so this is resolved reflectively,
+    // the same defensive style applyDisguiseHide() above already uses.
+    private static final java.util.Map<EquipmentSlot, String> DISGUISE_GETTER_NAMES = java.util.Map.of(
+            EquipmentSlot.HEAD, "getHelmet",
+            EquipmentSlot.CHEST, "getChestplate",
+            EquipmentSlot.LEGS, "getLeggings",
+            EquipmentSlot.FEET, "getBoots",
+            EquipmentSlot.HAND, "getItemInMainHand",
+            EquipmentSlot.OFF_HAND, "getItemInOffHand"
+    );
+
+    /**
+     * Reads one equipment slot off disguiseWatcher (resolved in applyDisguiseHide()
+     * above, null if this entity isn't disguised). Returns null (never air) if
+     * there is no watcher, the watcher doesn't expose equipment (e.g. a non-living
+     * disguise type), or nothing is worn there.
+     * <p>
+     * This is the actual source of "equipped armor" for a disguised NPC:
+     * LibsDisguises' watcher equipment is a presentation-layer overlay independent
+     * of the underlying entity's real Bukkit equipment - an NPC can visibly wear a
+     * diamond helmet through its disguise while entity.getEquipment() reports
+     * empty air.
+     */
+    private @Nullable ItemStack disguiseEquipmentItem(EquipmentSlot slot) {
+        if (disguiseWatcher == null) {
+            return null;
+        }
+        try {
+            try {
+                Method getItemStack = disguiseWatcher.getClass().getMethod("getItemStack", EquipmentSlot.class);
+                Object result = getItemStack.invoke(disguiseWatcher, slot);
+                if (result instanceof ItemStack item && !item.getType().isAir()) {
+                    return item;
+                }
+            } catch (Throwable ignored) {
+                // Not every LivingWatcher build exposes the generic overload - fall
+                // through to the named per-slot getter below.
+            }
+            String getter = DISGUISE_GETTER_NAMES.get(slot);
+            if (getter == null) {
+                return null;
+            }
+            Object result = disguiseWatcher.getClass().getMethod(getter).invoke(disguiseWatcher);
+            return result instanceof ItemStack item && !item.getType().isAir() ? item : null;
+        } catch (Throwable t) {
+            return null;
+        }
     }
 
     private void spawnNamePlate() {
